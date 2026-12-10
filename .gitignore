@@ -1,0 +1,50 @@
+# --- Secrets & environment (never commit) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials.json
+service-account*.json
+
+# --- Dependencies / virtual envs ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+vendor/
+
+# --- Build output ---
+dist/
+build/
+out/
+coverage/
+*.egg-info/
+
+# --- Logs & temp ---
+logs/
+*.log
+*.tmp
+*.bak
+
+# --- Editors & OS ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Claude Code local settings ---
+.claude/settings.local.json
+# Backup folder
+backup_v1/
+
+# Temporary Excel files
+~$*.xlsx
+~$*.xls
