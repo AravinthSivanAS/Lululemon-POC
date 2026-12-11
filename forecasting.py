@@ -24,7 +24,7 @@ import pandas as pd
 
 from config import (BACKTEST_ORIGIN, ELIGIBLE, EXPERIMENTAL_BELOW_TARGETS, FINAL_ORIGIN, HORIZONS,  # noqa: F401
                     LGB_PARAMS, MIN_DISTINCT_TARGETS, MIN_ORIGIN_HISTORY_WEEKS, MIN_ROWS_PER_HORIZON)
-from eligibility import compute_eligibility
+from eligibility import SeriesRejected, compute_eligibility, eligibility_decision
 
 # Feature documentation: name -> (calculation, availability at the forecast origin)
 FEATURE_DOC = {
@@ -236,8 +236,22 @@ def baseline_forecasts(prep, fut):
 # =============================================================================
 # STAGES 7-8 - final model and future forecast
 # =============================================================================
-def retrain_final(df, series_id, features=None):
-    """Stage 7: same procedure, trained on everything up to the final origin."""
+def ensure_eligible(df, series_id, origin, status=None):
+    """
+    STRICT ELIGIBILITY GATE. Recalculate eligibility AT the forecast origin (or reuse `status`, the table that
+    compute_eligibility returned for that same origin) and raise SeriesRejected unless the series is Eligible.
+    Eligibility is checked BEFORE, and separately from, training feasibility.
+    """
+    if status is None:
+        status, _, _ = compute_eligibility(df, origin, verbose=False)
+    decision, reason = eligibility_decision(status, series_id)
+    if decision != ELIGIBLE:
+        raise SeriesRejected(decision, f"{series_id} is {decision} at {origin:%Y-%m-%d}: {reason}")
+
+
+def retrain_final(df, series_id, features=None, status=None):
+    """Stage 7: same procedure, trained on everything up to the final origin. Only for series Eligible at that origin."""
+    ensure_eligible(df, series_id, FINAL_ORIGIN, status)
     prep = prepare_training_data(df, series_id, FINAL_ORIGIN)
     train = create_training_features(prep)
     feas, per_h = assess_feasibility(prep, train)
@@ -253,9 +267,9 @@ def forecast_future(final, series_id):
     return out
 
 
-def forecast_series(df, series_id, features=None):
+def forecast_series(df, series_id, features=None, status=None):
     """Final model for ONE series at the final origin + its 13 future weekly forecasts (None if training is blocked)."""
-    final = retrain_final(df, series_id, features)
+    final = retrain_final(df, series_id, features, status)
     if final["model"] is None:
         return final, None
     return final, forecast_future(final, series_id)
@@ -268,5 +282,6 @@ def select_series(df, requested=None):
     status, _, _ = compute_eligibility(df, BACKTEST_ORIGIN, verbose=False)
     full = status[(status.forecastability_status == ELIGIBLE) & (status.history_weeks == 91)]
     sid = requested or ("ST01_MS001" if "ST01_MS001" in set(full.series_id) else full.series_id.iloc[0])
+    ensure_eligible(df, sid, BACKTEST_ORIGIN, status)        # unknown / no-data / Not Eligible -> SeriesRejected
     row = status[status.series_id == sid].iloc[0]
     return sid, row, len(full)

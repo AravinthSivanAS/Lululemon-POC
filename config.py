@@ -35,6 +35,7 @@ NEW_PRODUCT_WEEKS = 26
 
 ELIGIBLE = "Eligible"
 NOT_ELIGIBLE = "Not Eligible"
+NO_DATA_AT_ORIGIN = "No Data At Origin"   # series has no record on or before the forecast origin (not a third eligibility status)
 
 # =============================================================================
 # Forecasting and back-test (used by forecasting.py and evaluation.py)

@@ -1,0 +1,37 @@
+group_level,group_value,model,role,series_with_predictions,series_full_season,series_partial_excluded_from_seasonal,seasonal_WAPE_%,weekly_WAPE_%,bias_%,series_lightgbm_beats_seasonal_naive
+ALL,ALL,lightgbm,official_model,195,195,0,26.0141,34.7603,-3.0613,70.0
+ALL,ALL,baseline_seasonal_naive_104,benchmark_only,195,195,0,22.9219,32.3023,-19.0171,
+ALL,ALL,baseline_mean_52,benchmark_only,195,195,0,32.5598,37.8591,-28.096,
+division_name,Men,lightgbm,official_model,95,95,0,24.4142,33.9611,-0.7529,42.0
+division_name,Men,baseline_seasonal_naive_104,benchmark_only,95,95,0,22.7777,31.9631,-17.0073,
+division_name,Men,baseline_mean_52,benchmark_only,95,95,0,31.6938,36.4669,-25.9787,
+division_name,Women,lightgbm,official_model,100,100,0,27.4597,35.4824,-5.1472,28.0
+division_name,Women,baseline_seasonal_naive_104,benchmark_only,100,100,0,23.0521,32.6088,-20.8331,
+division_name,Women,baseline_mean_52,benchmark_only,100,100,0,33.3422,39.1169,-30.0092,
+department_name,Men's Accessories,lightgbm,official_model,25,25,0,19.5365,29.5432,-12.4419,15.0
+department_name,Men's Accessories,baseline_seasonal_naive_104,benchmark_only,25,25,0,30.887,36.0336,-27.638,
+department_name,Men's Accessories,baseline_mean_52,benchmark_only,25,25,0,38.7903,42.1507,-37.7049,
+department_name,Men's Apparel,lightgbm,official_model,70,70,0,27.033,36.333,5.5228,27.0
+department_name,Men's Apparel,baseline_seasonal_naive_104,benchmark_only,70,70,0,18.4239,29.7777,-11.2998,
+department_name,Men's Apparel,baseline_mean_52,benchmark_only,70,70,0,27.8838,33.4154,-19.683,
+department_name,Women's Accessories,lightgbm,official_model,25,25,0,24.3264,33.7208,-20.7092,8.0
+department_name,Women's Accessories,baseline_seasonal_naive_104,benchmark_only,25,25,0,35.6673,44.5455,-34.971,
+department_name,Women's Accessories,baseline_mean_52,benchmark_only,25,25,0,48.912,53.8421,-48.3704,
+department_name,Women's Apparel,lightgbm,official_model,75,75,0,28.4201,36.0224,-0.3772,20.0
+department_name,Women's Apparel,baseline_seasonal_naive_104,benchmark_only,75,75,0,19.1854,28.95,-16.4997,
+department_name,Women's Apparel,baseline_mean_52,benchmark_only,75,75,0,28.5698,34.6035,-24.3812,
+store_id,ST01,lightgbm,official_model,39,39,0,28.0788,34.5096,-1.5097,11.0
+store_id,ST01,baseline_seasonal_naive_104,benchmark_only,39,39,0,24.7348,31.1303,-23.4145,
+store_id,ST01,baseline_mean_52,benchmark_only,39,39,0,36.1635,39.7208,-31.9068,
+store_id,ST02,lightgbm,official_model,39,39,0,25.0637,34.9955,-4.5195,18.0
+store_id,ST02,baseline_seasonal_naive_104,benchmark_only,39,39,0,21.6489,31.5737,-17.0621,
+store_id,ST02,baseline_mean_52,benchmark_only,39,39,0,28.0447,34.1237,-24.7298,
+store_id,ST03,lightgbm,official_model,39,39,0,25.4851,35.0906,-3.1435,11.0
+store_id,ST03,baseline_seasonal_naive_104,benchmark_only,39,39,0,21.4439,30.4015,-16.4726,
+store_id,ST03,baseline_mean_52,benchmark_only,39,39,0,33.9055,39.1347,-28.4678,
+store_id,ST04,lightgbm,official_model,39,39,0,24.4109,34.001,-1.5673,17.0
+store_id,ST04,baseline_seasonal_naive_104,benchmark_only,39,39,0,26.0348,39.1282,-21.6591,
+store_id,ST04,baseline_mean_52,benchmark_only,39,39,0,29.8678,37.1156,-26.1974,
+store_id,ST05,lightgbm,official_model,39,39,0,25.1513,35.2287,-5.6547,13.0
+store_id,ST05,baseline_seasonal_naive_104,benchmark_only,39,39,0,19.9762,31.8382,-13.5832,
+store_id,ST05,baseline_mean_52,benchmark_only,39,39,0,31.2719,37.4625,-25.6576,

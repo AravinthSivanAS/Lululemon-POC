@@ -8,19 +8,20 @@ Output folders are now parameters (default: config.OUTPUT_DIR).
 import contextlib
 import io
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from config import (BACKTEST_ORIGIN, CUTOFF_DATE, FINAL_ORIGIN, HORIZONS, OUTPUT_DIR, PROJECT_DIR,  # noqa: F401
-                    VAL_END, VAL_START)
-from eligibility import compute_eligibility, save_outputs
+from config import (BACKTEST_ORIGIN, CUTOFF_DATE, ELIGIBLE, FINAL_ORIGIN, HORIZONS, NO_DATA_AT_ORIGIN,  # noqa: F401
+                    OUTPUT_DIR, PROJECT_DIR, VAL_END, VAL_START)
+from eligibility import SeriesRejected, compute_eligibility, eligibility_decision, save_outputs
 from forecasting import (FEATURE_DOC, FEATURES_BASE, FEATURES_HOLIDAY, HOLIDAY_BY_WEEK, HOLIDAY_NAMES,  # noqa: F401
                          MODEL_FEATURES, assess_feasibility, baseline_forecasts, create_features,
-                         create_forecast_features, create_training_features, forecast_future,
-                         prepare_training_data, predict, retrain_final, select_series, to_model_matrix,
-                         train_model)
+                         create_forecast_features, create_training_features, ensure_eligible, forecast_future,
+                         forecast_series, prepare_training_data, predict, retrain_final, select_series,
+                         to_model_matrix, train_model)
 
 # =============================================================================
 # STAGE 5 - evaluation on RAW actuals
@@ -78,8 +79,11 @@ def compare_with_baselines(pred_table):
     return m
 
 
-def run_backtest(df, series_id, features=None):
-    """Stages 1-6 at the back-test origin. Works on any dataframe (used again by the leakage tests)."""
+def run_backtest(df, series_id, features=None, status=None):
+    """Stages 1-6 at the back-test origin. Works on any dataframe (used again by the leakage tests).
+    Only for series Eligible at the back-test origin (SeriesRejected otherwise); `status` = optional precomputed
+    eligibility table for that origin."""
+    ensure_eligible(df, series_id, BACKTEST_ORIGIN, status)
     prep = prepare_training_data(df, series_id, BACKTEST_ORIGIN)
     train = create_training_features(prep)
     feas, per_h = assess_feasibility(prep, train)
@@ -253,17 +257,26 @@ def run_style(df, style):
     if not stores:
         raise SystemExit(f"Unknown master style '{style}'. Use an ID from MS001 to MS048.")
     status, _, _ = compute_eligibility(df, BACKTEST_ORIGIN, verbose=False)
+    status_final, _, _ = compute_eligibility(df, FINAL_ORIGIN, verbose=False)
     pred_rows, fut_rows, summary = [], [], []
     for store in stores:
         sid = f"{store}_{style}"
-        bt = run_backtest(df, sid) if (status.series_id == sid).any() else {"model": None, "feas": {"status": "NO DATA AT ORIGIN"}}
+        notes = []
+        # STRICT ELIGIBILITY, recalculated at each origin: Not Eligible / no-data series never get a model
+        dec_bt, why_bt = eligibility_decision(status, sid)
+        if dec_bt == ELIGIBLE:
+            bt = run_backtest(df, sid, status=status)
+        else:
+            bt = {"model": None, "feas": {"status": dec_bt.upper()}}          # NOT ELIGIBLE / NO DATA AT ORIGIN
+            notes.append(f"back-test: {dec_bt} - {why_bt}")
+        dec_fin, why_fin = eligibility_decision(status_final, sid)
         fin = None
-        try:
-            fin = retrain_final(df, sid)
-        except ValueError:
-            pass
-        row = {"series_id": sid, "backtest_status": bt["feas"]["status"] if "feas" in bt else "n/a",
-               "final_status": fin["feas"]["status"] if fin else "n/a"}
+        if dec_fin == ELIGIBLE:
+            fin = retrain_final(df, sid, status=status_final)
+        else:
+            notes.append(f"final model: {dec_fin} - {why_fin}")
+        row = {"series_id": sid, "backtest_status": bt["feas"]["status"],
+               "final_status": fin["feas"]["status"] if fin else dec_fin.upper()}
         if bt.get("model") is not None:
             t = bt["table"].copy()
             pred_rows.append(t)
@@ -277,6 +290,7 @@ def run_style(df, style):
             fut_rows.append(f)
             row["forecast_2028Q1_lightgbm_total"] = f["lightgbm"].sum()
             row["forecast_2028Q1_baseline_total"] = f["baseline_seasonal_naive_104"].sum()
+        row["excluded_reason"] = " | ".join(notes)
         summary.append(row)
     return (pd.DataFrame(summary), pd.concat(pred_rows, ignore_index=True) if pred_rows else pd.DataFrame(),
             pd.concat(fut_rows, ignore_index=True) if fut_rows else pd.DataFrame())
@@ -308,8 +322,11 @@ def style_mode(df, style, output_dir=OUTPUT_DIR):
     print("=" * 100)
     print(f"MASTER STYLE {style}: {name}   (back-test origin {BACKTEST_ORIGIN:%Y-%m-%d} -> validation {VAL_START:%Y-%m-%d}..{VAL_END:%Y-%m-%d})")
     print("=" * 100)
-    print("\nSTATUS PER STORE (BLOCKED = too little history to train; no forecast is produced for it)")
+    print("\nSTATUS PER STORE (NOT ELIGIBLE / NO DATA AT ORIGIN = excluded before any model; "
+          "BLOCKED = Eligible but too little history to train)")
     print(summary[["series_id", "backtest_status", "final_status"]].to_string(index=False))
+    for r in summary[summary["excluded_reason"] != ""].itertuples():
+        print(f"  excluded {r.series_id}: {r.excluded_reason}")
     if not preds.empty:
         w = pooled_wape(preds)
         print("\nWAPE % ON THE VALIDATION SEASON (Oct-Dec 2026), per store")
@@ -320,7 +337,7 @@ def style_mode(df, style, output_dir=OUTPUT_DIR):
         preds.to_csv(out_dir / "backtest_predictions.csv", index=False)
         w.round(3).to_csv(out_dir / "wape_pooled.csv", index=False)
     else:
-        print("\nNo store could be back-tested at the 2025-09-29 origin (not enough history), so no WAPE is available.")
+        print("\nNo store could be back-tested at the 2025-09-29 origin (not Eligible, no data, or not enough history), so no WAPE is available.")
     if not fut.empty:
         wide = fut.pivot(index="target_week", columns="series_id", values="lightgbm")
         wide["ALL_STORES"] = wide.sum(axis=1)
@@ -329,7 +346,7 @@ def style_mode(df, style, output_dir=OUTPUT_DIR):
         print(wide.round(0).to_string())
         fut.to_csv(out_dir / "forecast_2028Q1.csv", index=False)
     else:
-        print("\nNo forecast: every store is BLOCKED by the training-feasibility gate for this style.")
+        print("\nNo forecast: no store of this style is both Eligible and trainable (see the status table above).")
     summary.round(3).to_csv(out_dir / "summary_per_store.csv", index=False)
     print(f"\nSaved in {out_dir}")
 
@@ -340,7 +357,11 @@ def run_single_series(df, series_id=None, output_dir=OUTPUT_DIR, skip_tests=Fals
     pd.set_option("display.max_columns", 50)
     if series_id and not (df.series_id == series_id).any():
         raise SystemExit(f"Unknown series '{series_id}'. Use <store>_<style>, e.g. ST02_MS005, or --style MS005.")
-    sid, row, n_full = select_series(df, series_id)
+    try:
+        sid, row, n_full = select_series(df, series_id)          # strict: Eligible at the back-test origin
+        ensure_eligible(df, sid, FINAL_ORIGIN)                   # ...and at the final origin (the final model is trained too)
+    except SeriesRejected as e:
+        raise SystemExit(f"Not modelled: {e}")
     out_dir = Path(output_dir) / f"single_series_{sid}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -485,3 +506,426 @@ def check_regression(df):
         results += [(f"single_series_{REFERENCE_SERIES}/" + n, ok)
                     for n, ok in _compare_folder(Path(tmp) / f"single_series_{REFERENCE_SERIES}", ref)]
     return results
+
+
+# =============================================================================
+# BATCH: every Eligible series gets its OWN independent LightGBM model
+#   python main.py backtest --all-eligible   (origin 2025-09-29)
+#   python main.py forecast --all-eligible   (origin 2026-12-28)
+# Eligibility is recalculated at each origin and enforced BEFORE the (separate) training-feasibility gate.
+# One failing series is recorded and the batch continues. Outputs are consolidated in <output_dir>/batch/.
+# =============================================================================
+BATCH_DIR_NAME = "batch"
+HIERARCHY_COLUMNS = ["store_id", "master_style_id", "store_name", "division_name", "department_name",
+                     "class_name", "subclass_name", "master_style_name"]
+BT_COLUMNS = ["bt_eligibility_status", "bt_eligibility_reason", "bt_feasibility_status", "bt_training_targets",
+              "bt_training_rows", "bt_execution_status", "bt_scope", "bt_weeks_evaluated",
+              "bt_lgbm_seasonal_WAPE_pct", "bt_lgbm_weekly_WAPE_pct", "bt_seconds", "bt_error"]
+FINAL_COLUMNS = ["backtest_status", "backtest_unavailable_reason", "final_eligibility_status",
+                 "final_eligibility_reason", "final_feasibility_status", "final_training_targets",
+                 "final_training_rows", "final_execution_status", "final_model_status", "final_forecast_weeks",
+                 "final_seconds", "final_error"]
+EXECUTION_STATUSES = ["SUCCESS", "REJECTED_NOT_ELIGIBLE", "NO_DATA_AT_ORIGIN", "BLOCKED_FEASIBILITY", "FAILED"]
+PRED_ID_COLUMNS = ["series_id"] + HIERARCHY_COLUMNS
+
+
+def series_hierarchy(df):
+    """series_id -> store and product hierarchy columns (static attributes of each series)."""
+    h = df.groupby(["store_id", "master_style_id"], as_index=False).first()
+    h["series_id"] = h["store_id"] + "_" + h["master_style_id"]
+    return h.set_index("series_id")[HIERARCHY_COLUMNS]
+
+
+def select_batch_ids(df, only=None):
+    """All series in the data (sorted), or only the requested ones (unknown IDs stop the run with a clear message)."""
+    ids = sorted(df["series_id"].unique())
+    if only:
+        wanted = {s.strip().upper() for s in only if s.strip()}
+        unknown = sorted(wanted - set(ids))
+        if unknown:
+            raise SystemExit(f"Unknown series in --only: {unknown}. Use <store>_<style>, e.g. ST01_MS001.")
+        ids = [s for s in ids if s in wanted]
+    return ids
+
+
+def _rejection_status(decision):
+    return "NO_DATA_AT_ORIGIN" if decision == NO_DATA_AT_ORIGIN else "REJECTED_NOT_ELIGIBLE"
+
+
+def validate_forecast_table(table, key="target_week", n_weeks=13):
+    """Problems in a batch forecast / prediction table: duplicates, a series without exactly 13 weeks, NaN forecasts."""
+    issues = []
+    dup = int(table.duplicated(["series_id", key]).sum())
+    if dup:
+        issues.append(f"{dup} duplicate (series_id, {key}) records")
+    counts = table.groupby("series_id").size()
+    bad = counts[counts != n_weeks]
+    if len(bad):
+        issues.append(f"{len(bad)} series without exactly {n_weeks} weekly records: {bad.index.tolist()[:5]}")
+    if table["lightgbm"].isna().any():
+        issues.append("NaN LightGBM forecasts present")
+    return issues
+
+
+# ---- one series -------------------------------------------------------------------------------------
+def backtest_one(df, sid, status_bt):
+    """Back-test ONE series for the batch -> (summary fields, 13-row prediction table or None, metrics or None)."""
+    decision, reason = eligibility_decision(status_bt, sid)
+    out = {"bt_eligibility_status": decision, "bt_eligibility_reason": reason}
+    if decision != ELIGIBLE:                                   # eligibility first: no feature building, no model
+        out["bt_execution_status"] = _rejection_status(decision)
+        return out, None, None
+    bt = run_backtest(df, sid, status=status_bt)
+    feas = bt["feas"]                                          # training feasibility: a SEPARATE check
+    out.update(bt_feasibility_status=feas["status"], bt_training_targets=feas["distinct_training_targets"],
+               bt_training_rows=feas["training_rows_expanded"])
+    if bt["model"] is None:
+        out["bt_execution_status"] = "BLOCKED_FEASIBILITY"
+        return out, None, None
+    table = bt["table"].assign(model_status=feas["status"])
+    if len(table) != 13 or table["target_week"].duplicated().any():
+        raise RuntimeError(f"expected 13 unique back-test weeks, got {len(table)}")
+    m = bt["metrics"].set_index("model")
+    out.update(bt_execution_status="SUCCESS", bt_scope=m.loc["lightgbm", "scope"],
+               bt_weeks_evaluated=int(m.loc["lightgbm", "weeks_evaluated"]),
+               bt_lgbm_seasonal_WAPE_pct=m.loc["lightgbm", "seasonal_WAPE_%"],
+               bt_lgbm_weekly_WAPE_pct=m.loc["lightgbm", "weekly_WAPE_%"])
+    return out, table, bt["metrics"]
+
+
+def backtest_availability(df, sid, status_bt):
+    """Could this series be back-tested at the historical origin? (eligibility + feasibility; trains nothing)"""
+    decision, reason = eligibility_decision(status_bt, sid)
+    if decision != ELIGIBLE:
+        return {"backtest_status": "Not Available",
+                "backtest_unavailable_reason": f"{decision} at {BACKTEST_ORIGIN:%Y-%m-%d}: {reason}"}
+    prep = prepare_training_data(df, sid, BACKTEST_ORIGIN)
+    feas, _ = assess_feasibility(prep, create_training_features(prep))
+    if feas["status"] == "BLOCKED":
+        return {"backtest_status": "Not Available",
+                "backtest_unavailable_reason": f"training feasibility BLOCKED at {BACKTEST_ORIGIN:%Y-%m-%d} "
+                                               f"({feas['distinct_training_targets']} distinct targets)"}
+    return {"backtest_status": "Available", "backtest_unavailable_reason": ""}
+
+
+def forecast_one(df, sid, status_final, status_bt):
+    """Final model + 13 future forecasts for ONE series -> (summary fields, 13-row forecast table or None)."""
+    decision, reason = eligibility_decision(status_final, sid)
+    out = {"final_eligibility_status": decision, "final_eligibility_reason": reason}
+    if decision != ELIGIBLE:
+        out["final_execution_status"] = _rejection_status(decision)
+        return out, None
+    out.update(backtest_availability(df, sid, status_bt))
+    final, future = forecast_series(df, sid, status=status_final)
+    feas = final["feas"]
+    out.update(final_feasibility_status=feas["status"], final_training_targets=feas["distinct_training_targets"],
+               final_training_rows=feas["training_rows_expanded"])
+    if future is None:
+        out["final_execution_status"] = "BLOCKED_FEASIBILITY"
+        return out, None
+    if len(future) != 13 or future["target_week"].duplicated().any():
+        raise RuntimeError(f"expected 13 unique forecast weeks, got {len(future)}")
+    out.update(final_execution_status="SUCCESS", final_model_status=feas["status"], final_forecast_weeks=len(future))
+    return out, future[["series_id", "model_origin", "target_week", "horizon", "lightgbm", "model_status"]]
+
+
+def _run_loop(ids, work, stage):
+    """Run `work(sid)` for every series. A failure is RECORDED and the loop continues with the next series."""
+    rows, t_all = [], time.perf_counter()
+    for i, sid in enumerate(ids, 1):
+        t0 = time.perf_counter()
+        try:
+            fields = work(sid)
+        except Exception as e:                                  # noqa: BLE001 - one bad series must not stop the batch
+            fields = {f"{stage}_execution_status": "FAILED", f"{stage}_error": f"{type(e).__name__}: {e}"}
+        fields[f"{stage}_seconds"] = round(time.perf_counter() - t0, 2)
+        fields["series_id"] = sid
+        rows.append(fields)
+        print(f"  [{i:>3}/{len(ids)}] {sid:<12} {fields.get(f'{stage}_execution_status', '?'):<22}"
+              f"{fields[f'{stage}_seconds']:>6.2f} s")
+    print(f"  total {time.perf_counter() - t_all:.1f} s for {len(ids)} series")
+    return rows
+
+
+# ---- consolidated tables ------------------------------------------------------------------------------
+def _with_ids(table, hier, sid):
+    t = table.copy()
+    for c in HIERARCHY_COLUMNS:
+        t[c] = hier.loc[sid, c]
+    return t
+
+
+def batch_prediction_table(tables):
+    cols = PRED_ID_COLUMNS + ["model_origin", "target_week", "horizon", "model_status", "lightgbm", "actual_units",
+                              "actual_status", "baseline_seasonal_naive_104", "baseline_mean_52"]
+    return pd.concat(tables, ignore_index=True)[cols] if tables else pd.DataFrame(columns=cols)
+
+
+def batch_metric_table(parts):
+    """One row per series x model. Only 'lightgbm' is the official model; the baselines are benchmarks only."""
+    if not parts:
+        return pd.DataFrame()
+    m = pd.concat(parts, ignore_index=True).drop(columns=["best_on_seasonal_WAPE"])
+    m["role"] = np.where(m["model"] == "lightgbm", "official_model", "benchmark_only")
+    cols = [c for c in m.columns if c not in PRED_ID_COLUMNS]
+    return m[PRED_ID_COLUMNS + ["role"] + [c for c in cols if c != "role"]]
+
+
+def portfolio_metrics(preds):
+    """
+    Pooled accuracy over the evaluated series, for ALL series and by division, department and store.
+    Seasonal WAPE = sum over series of |season-total error| / sum of season actuals, using ONLY series whose 13
+    validation actuals all exist (partial seasons are excluded and counted). Weekly WAPE and bias use every observed week.
+    """
+    rows = []
+    per_series = {}
+    for sid, g in preds.dropna(subset=["actual_units"]).groupby("series_id"):
+        if len(g) == 13:
+            a = g["actual_units"].sum()
+            per_series[sid] = {m: abs(g[m].sum() - a) / a * 100 if a > 0 else np.nan
+                               for m in ("lightgbm", "baseline_seasonal_naive_104", "baseline_mean_52")}
+    for level in ["ALL", "division_name", "department_name", "store_id"]:
+        parts = [("ALL", preds)] if level == "ALL" else list(preds.groupby(level))
+        for value, g in parts:
+            w = pooled_wape(g)
+            ids = set(g["series_id"])
+            full = [s for s in ids if s in per_series]
+            for r in w.to_dict("records"):
+                better = sum(per_series[s]["lightgbm"] < per_series[s]["baseline_seasonal_naive_104"] for s in full) \
+                    if r["model"] == "lightgbm" else np.nan
+                rows.append({"group_level": level, "group_value": value, "model": r["model"],
+                             "role": "official_model" if r["model"] == "lightgbm" else "benchmark_only",
+                             "series_with_predictions": len(ids), "series_full_season": r["stores_in_seasonal_WAPE"],
+                             "series_partial_excluded_from_seasonal": len(ids) - r["stores_in_seasonal_WAPE"],
+                             "seasonal_WAPE_%": r["seasonal_WAPE_%"], "weekly_WAPE_%": r["weekly_WAPE_%"],
+                             "bias_%": r["bias_%"], "series_lightgbm_beats_seasonal_naive": better})
+    return pd.DataFrame(rows)
+
+
+def write_summary(path, new_rows, owned_columns, hier):
+    """
+    One row per series. This command fills `owned_columns`; columns written earlier by the OTHER command
+    (back-test vs final) are kept, so `backtest --all-eligible` and `forecast --all-eligible` share one file.
+    """
+    path = Path(path)
+    new = pd.DataFrame(new_rows).set_index("series_id")
+    for c in owned_columns:
+        if c not in new:
+            new[c] = None
+    old = pd.read_csv(path).set_index("series_id") if path.exists() else pd.DataFrame()
+    base = old.reindex(old.index.union(new.index)) if len(old) else pd.DataFrame(index=new.index)
+    for c in owned_columns:
+        base[c] = base[c].astype(object) if c in base else pd.Series(None, index=base.index, dtype=object)
+    base.loc[new.index, owned_columns] = new[owned_columns].astype(object)
+    for c in HIERARCHY_COLUMNS:
+        base[c] = hier[c].reindex(base.index)
+    ordered = HIERARCHY_COLUMNS + BT_COLUMNS + FINAL_COLUMNS
+    out = base.reindex(columns=ordered).sort_index().reset_index()
+    out.to_csv(path, index=False)
+    return out
+
+
+def _batch_dir(output_dir):
+    d = Path(output_dir) / BATCH_DIR_NAME
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _print_status_counts(rows, stage):
+    counts = pd.Series([r.get(f"{stage}_execution_status", "?") for r in rows]).value_counts()
+    print("  execution status:", {k: int(v) for k, v in counts.items()})
+
+
+# ---- the two batch commands -----------------------------------------------------------------------------
+def run_batch_backtest(df, output_dir=OUTPUT_DIR, only=None):
+    """Back-test every series that is Eligible at 2025-09-29 (one independent model each)."""
+    ids = select_batch_ids(df, only)
+    status_bt, _, _ = compute_eligibility(df, BACKTEST_ORIGIN, verbose=False)
+    n_elig = int((status_bt.forecastability_status == ELIGIBLE).sum())
+    print(f"BATCH BACK-TEST: origin {BACKTEST_ORIGIN:%Y-%m-%d}, validation {VAL_START:%Y-%m-%d}..{VAL_END:%Y-%m-%d}; "
+          f"{n_elig} series Eligible at this origin; processing {len(ids)} series")
+    hier = series_hierarchy(df)
+    tables, metric_parts = [], []
+
+    def work(sid):
+        fields, table, metrics = backtest_one(df, sid, status_bt)
+        if table is not None:
+            tables.append(_with_ids(table, hier, sid))
+            metric_parts.append(_with_ids(metrics, hier, sid).assign(series_id=sid))
+        return fields
+
+    rows = _run_loop(ids, work, "bt")
+    preds, metrics = batch_prediction_table(tables), batch_metric_table(metric_parts)
+    issues = validate_forecast_table(preds) if len(preds) else []
+    port = portfolio_metrics(preds) if len(preds) else pd.DataFrame()
+    out = _batch_dir(output_dir)
+    round_numeric(preds, 3).to_csv(out / "backtest_predictions.csv", index=False)
+    round_numeric(metrics, 4).to_csv(out / "evaluation_metrics.csv", index=False)
+    round_numeric(port, 4).to_csv(out / "portfolio_metrics.csv", index=False)
+    summary = write_summary(out / "series_execution_summary.csv", rows, BT_COLUMNS, hier)
+    _print_status_counts(rows, "bt")
+    if len(port):
+        print("\nPORTFOLIO (series with all 13 validation actuals; seasonal WAPE = primary)")
+        print(port[port.group_level == "ALL"][["model", "role", "series_full_season", "seasonal_WAPE_%", "weekly_WAPE_%",
+                                              "bias_%", "series_lightgbm_beats_seasonal_naive"]].round(2).to_string(index=False))
+    print(f"\nSaved 4 files in {out}")
+    if issues:
+        raise SystemExit("BATCH TABLE PROBLEMS: " + "; ".join(issues))
+    return {"summary": summary, "predictions": preds, "metrics": metrics, "portfolio": port, "rows": rows}
+
+
+def run_batch_forecast(df, output_dir=OUTPUT_DIR, only=None):
+    """Final model + Jan-Mar 2028 forecast for every series that is Eligible at 2026-12-28."""
+    ids = select_batch_ids(df, only)
+    status_final, _, _ = compute_eligibility(df, FINAL_ORIGIN, verbose=False)
+    status_bt, _, _ = compute_eligibility(df, BACKTEST_ORIGIN, verbose=False)
+    n_elig = int((status_final.forecastability_status == ELIGIBLE).sum())
+    print(f"BATCH FINAL FORECAST: origin {FINAL_ORIGIN:%Y-%m-%d}; {n_elig} series Eligible at this origin; "
+          f"processing {len(ids)} series")
+    hier = series_hierarchy(df)
+    tables = []
+
+    def work(sid):
+        fields, future = forecast_one(df, sid, status_final, status_bt)
+        if future is not None:
+            tables.append(_with_ids(future, hier, sid))
+        return fields
+
+    rows = _run_loop(ids, work, "final")
+    cols = PRED_ID_COLUMNS + ["model_origin", "target_week", "horizon", "model_status", "lightgbm"]
+    future_all = pd.concat(tables, ignore_index=True)[cols] if tables else pd.DataFrame(columns=cols)
+    issues = validate_forecast_table(future_all) if len(future_all) else []
+    out = _batch_dir(output_dir)
+    round_numeric(future_all, 3).to_csv(out / "future_forecasts.csv", index=False)
+    summary = write_summary(out / "series_execution_summary.csv", rows, FINAL_COLUMNS, hier)
+    _print_status_counts(rows, "final")
+    ok = [r for r in rows if r.get("final_execution_status") == "SUCCESS"]
+    print("  model status of the forecasts:", pd.Series([r["final_model_status"] for r in ok]).value_counts().to_dict())
+    print("  back-test status of the forecast series:",
+          pd.Series([r.get("backtest_status") for r in ok]).value_counts().to_dict())
+    print(f"\nSaved 2 files in {out}")
+    if issues:
+        raise SystemExit("BATCH TABLE PROBLEMS: " + "; ".join(issues))
+    return {"summary": summary, "forecasts": future_all, "rows": rows}
+
+
+# =============================================================================
+# TESTS for strict eligibility enforcement and the batch layer
+# =============================================================================
+def run_batch_tests(df):
+    res = []
+
+    def add(name, ok, detail=""):
+        res.append({"test": name, "result": "PASS" if bool(ok) else "FAIL", "detail": detail})
+
+    def rejects(fn, decision):
+        try:
+            fn()
+        except SeriesRejected as e:
+            return e.decision == decision
+        return False
+
+    quiet = contextlib.redirect_stdout(io.StringIO())
+    mds009 = [f"ST0{i}_MS009" for i in range(1, 6)]
+
+    # 1-2 Not Eligible series never reach a model (individual paths)
+    add("All five MS009 series are rejected from individual final modelling (Not Eligible, gate would pass)",
+        all(rejects(lambda s=s: retrain_final(df, s), "Not Eligible") for s in mds009), "ST01..ST05_MS009")
+    add("MS009 rejected from individual final forecasting (forecast_series)",
+        all(rejects(lambda s=s: forecast_series(df, s), "Not Eligible") for s in mds009))
+    add("Not Eligible series rejected from individual back-testing", rejects(lambda: run_backtest(df, "ST01_MS009"), "Not Eligible"))
+    prep = prepare_training_data(df, "ST01_MS009", FINAL_ORIGIN)
+    gate = assess_feasibility(prep, create_training_features(prep))[0]["status"]
+    add("Eligibility and training feasibility are separate checks (MS009 gate = %s, yet it is rejected)" % gate,
+        gate != "BLOCKED", f"feasibility {gate}")
+    # 3 style-level: MS009 gets no back-test and no final model
+    with quiet:
+        summ, preds, fut = run_style(df, "MS009")
+    add("Style-level run: no MS009 store is back-tested or retrained (no predictions, no forecasts)",
+        preds.empty and fut.empty and (summ["final_status"] == "NOT ELIGIBLE").all(), repr(summ["final_status"].tolist()))
+    # 4 no data at the origin
+    add("Series without data at the back-test origin: SeriesRejected(NO_DATA_AT_ORIGIN), no IndexError",
+        rejects(lambda: run_backtest(df, "ST01_MS006"), NO_DATA_AT_ORIGIN) and rejects(lambda: select_series(df, "ST01_MS006"), NO_DATA_AT_ORIGIN))
+    try:
+        with quiet:
+            run_single_series(df, "ST01_MS006", output_dir=tempfile.gettempdir())
+        graceful = False
+    except SystemExit as e:
+        graceful = "No Data At Origin" in str(e)
+    add("Single-series report for a no-data series ends with a clear message", graceful)
+    st_bt, _, _ = compute_eligibility(df, BACKTEST_ORIGIN, verbose=False)
+    f6, t6, _ = backtest_one(df, "ST01_MS006", st_bt)
+    add("Batch records NO_DATA_AT_ORIGIN for it", f6["bt_execution_status"] == "NO_DATA_AT_ORIGIN" and t6 is None)
+
+    # 5 training-feasibility failure: Eligible (80 weeks > 78) but only 15 distinct targets -> BLOCKED
+    one = df[(df.series_id == "ST01_MS001")]
+    short = one[one.week_start_date >= one.week_start_date.min() + pd.Timedelta(weeks=11)].copy()
+    st_s, _, _ = compute_eligibility(short, BACKTEST_ORIGIN, verbose=False)
+    f5, t5, _ = backtest_one(short, "ST01_MS001", st_s)
+    add("Eligible series that fails the feasibility gate is recorded BLOCKED_FEASIBILITY and gets no model",
+        f5["bt_eligibility_status"] == ELIGIBLE and f5["bt_execution_status"] == "BLOCKED_FEASIBILITY" and t5 is None,
+        f"{f5.get('bt_training_targets')} distinct targets")
+
+    # 6 batch continues after a failure
+    real = run_backtest
+
+    def flaky(d, sid, *a, **k):
+        if sid == "ST02_MS005":
+            raise RuntimeError("injected failure")
+        return real(d, sid, *a, **k)
+
+    ids = ["ST01_MS001", "ST02_MS005", "ST03_MS005", "ST01_MS009", "ST01_MS006"]
+    with tempfile.TemporaryDirectory() as tmp, quiet:
+        globals()["run_backtest"] = flaky
+        try:
+            r = run_batch_backtest(df, tmp, only=ids)
+        finally:
+            globals()["run_backtest"] = real
+    stat = {x["series_id"]: x["bt_execution_status"] for x in r["rows"]}
+    add("Batch continues after an individual failure (failure recorded with its message, others SUCCESS)",
+        stat == {"ST01_MS001": "SUCCESS", "ST02_MS005": "FAILED", "ST03_MS005": "SUCCESS",
+                 "ST01_MS009": "REJECTED_NOT_ELIGIBLE", "ST01_MS006": "NO_DATA_AT_ORIGIN"}
+        and "injected failure" in str(r["summary"].set_index("series_id").loc["ST02_MS005", "bt_error"]), str(stat))
+    add("Back-test summary accounts for every requested series", set(r["summary"]["series_id"]) == set(ids))
+    add("Exactly 13 back-test predictions per successful series, no duplicates",
+        validate_forecast_table(r["predictions"]) == [] and r["predictions"]["series_id"].nunique() == 2)
+
+    # 7 batch forecast: 13 per series, no duplicates, rejected excluded, final-only series flagged, ST01_MS001 unchanged
+    ids2 = ["ST01_MS001", "ST03_MS030", "ST01_MS009"]
+    with tempfile.TemporaryDirectory() as tmp, quiet:
+        r2 = run_batch_forecast(df, tmp, only=ids2)
+    fc = r2["forecasts"]
+    sm = r2["summary"].set_index("series_id")
+    add("Exactly 13 forecasts per successfully trained series, no duplicate records",
+        validate_forecast_table(fc) == [] and fc.groupby("series_id").size().eq(13).all(), str(fc.groupby("series_id").size().to_dict()))
+    add("Not Eligible MS009 series gets no forecast and is recorded REJECTED_NOT_ELIGIBLE",
+        "ST01_MS009" not in set(fc.series_id) and sm.loc["ST01_MS009", "final_execution_status"] == "REJECTED_NOT_ELIGIBLE")
+    add("Final-only series records Backtest status 'Not Available', a reason, feasibility and model status",
+        sm.loc["ST03_MS030", "backtest_status"] == "Not Available" and len(str(sm.loc["ST03_MS030", "backtest_unavailable_reason"])) > 10
+        and sm.loc["ST03_MS030", "final_model_status"] in ("STANDARD", "EXPERIMENTAL")
+        and sm.loc["ST03_MS030", "final_feasibility_status"] == sm.loc["ST03_MS030", "final_model_status"],
+        f"{sm.loc['ST03_MS030', 'final_model_status']}: {sm.loc['ST03_MS030', 'backtest_unavailable_reason'][:60]}")
+    ref = pd.read_csv(PROJECT_DIR / "regression_reference" / "single_series_ST01_MS001" / "final_forecast_2028Q1.csv")
+    mine = fc[fc.series_id == "ST01_MS001"].round(3).sort_values("target_week")
+    add("Batch forecast for ST01_MS001 equals the verified single-series forecast",
+        np.allclose(mine["lightgbm"].values, ref["lightgbm"].values, rtol=0, atol=1e-9))
+
+    # 8 portfolio metrics on a hand-checkable table
+    def mk(sid, actual, fc_, weeks=13, store="ST01", div="Men"):
+        return pd.DataFrame({"series_id": sid, "store_id": store, "division_name": div, "department_name": "D",
+                             "target_week": pd.date_range("2026-10-05", periods=13, freq="7D"),
+                             "actual_units": [actual] * weeks + [np.nan] * (13 - weeks),
+                             "lightgbm": fc_, "baseline_seasonal_naive_104": actual, "baseline_mean_52": actual})
+    syn = pd.concat([mk("A", 10, 12), mk("B", 20, 15), mk("C", 10, 100, weeks=12)], ignore_index=True)
+    pm = portfolio_metrics(syn)
+    row = pm[(pm.group_level == "ALL") & (pm.model == "lightgbm")].iloc[0]
+    exp_seasonal = 100 * (26 + 65) / (130 + 260)                                    # C (partial) excluded
+    exp_weekly = 100 * (13 * 2 + 13 * 5 + 12 * 90) / (130 + 260 + 120)              # all observed weeks
+    add("Portfolio seasonal WAPE uses complete series only (23.33%), weekly WAPE all observed weeks",
+        np.isclose(row["seasonal_WAPE_%"], exp_seasonal) and np.isclose(row["weekly_WAPE_%"], exp_weekly)
+        and row["series_full_season"] == 2 and row["series_partial_excluded_from_seasonal"] == 1,
+        f"seasonal {row['seasonal_WAPE_%']:.2f} (expected {exp_seasonal:.2f}), weekly {row['weekly_WAPE_%']:.2f} (expected {exp_weekly:.2f})")
+    # 9 duplicates are detected
+    dupl = pd.concat([fc, fc.iloc[[0]]], ignore_index=True)
+    add("Duplicate forecast records are detected", len(validate_forecast_table(dupl)) >= 1 and validate_forecast_table(fc) == [])
+    return pd.DataFrame(res)

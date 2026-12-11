@@ -23,7 +23,7 @@ import pandas as pd
 
 from config import (CONSEC_MISSING_ELIGIBLE_MAX, CUTOFF_DATE, DATA_PATH, ELIGIBLE,  # noqa: F401
                     ESTABLISHED_PRODUCT_WEEKS, MIN_HISTORY_WEEKS, MISSING_PCT_ELIGIBLE_MAX,
-                    NEW_PRODUCT_WEEKS, NOT_ELIGIBLE, OUTPUT_DIR, ZERO_PCT_ELIGIBLE_MAX)
+                    NEW_PRODUCT_WEEKS, NO_DATA_AT_ORIGIN, NOT_ELIGIBLE, OUTPUT_DIR, ZERO_PCT_ELIGIBLE_MAX)
 
 KEYS = ["store_id", "master_style_id"]   # one Store x Master Style combination = one time series
 REQUIRED_COLUMNS = [
@@ -336,6 +336,26 @@ def compute_eligibility(df_all, cutoff_date, verbose=True):
     series = determine_forecastability(series)
     series = series[SERIES_OUTPUT_COLUMNS].sort_values(["store_id", "master_style_id"]).reset_index(drop=True)
     return series, products, df
+
+
+class SeriesRejected(Exception):
+    """A series may not receive an individual model: it is Not Eligible, or has no data at the origin."""
+
+    def __init__(self, decision, message):
+        super().__init__(message)
+        self.decision = decision        # NOT_ELIGIBLE or NO_DATA_AT_ORIGIN
+
+
+def eligibility_decision(status_table, series_id):
+    """
+    Look one series up in the table returned by compute_eligibility (calculated AT the forecast origin).
+    Returns (decision, reason): decision is ELIGIBLE, NOT_ELIGIBLE or NO_DATA_AT_ORIGIN (no record on or before the
+    origin, so the series is missing from the table). Never raises for an unknown series.
+    """
+    row = status_table[status_table["series_id"] == series_id]
+    if row.empty:
+        return NO_DATA_AT_ORIGIN, "no records on or before the forecast origin"
+    return row.iloc[0]["forecastability_status"], row.iloc[0]["eligibility_reason"]
 
 
 # =============================================================================

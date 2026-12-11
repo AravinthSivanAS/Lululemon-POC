@@ -130,10 +130,23 @@ python main.py backtest --series-id ST01_MS001      # back-test + final forecast
 python main.py backtest --series-id ST01_MS001 --skip-tests   # faster
 python main.py backtest --style MS005               # all 5 stores of one master style, with pooled WAPE
 python main.py forecast --series-id ST01_MS001      # final model + Jan-Mar 2028 forecast for one Eligible series
-python main.py test                                 # 64 eligibility checks + 23 leakage tests + regression check
+python main.py backtest --all-eligible              # batch: every series Eligible at 2025-09-29, one LightGBM each
+python main.py forecast --all-eligible              # batch: every series Eligible at 2026-12-28, one LightGBM each
+python main.py backtest --all-eligible --only ST01_MS001,ST02_MS012 --output-dir outputs/pilot   # pilot on chosen series
+python main.py test                                 # 64 eligibility + 23 leakage + 18 enforcement/batch tests + regression check
 python csv_to_excel.py                              # refresh the Excel copy (close the file in Excel first)
 ```
-`backtest` and `forecast` run ONE series (or one style) at a time; nothing trains all eligible series automatically.
+**Strict eligibility.** Eligibility is recalculated AT the forecast origin (2025-09-29 for the back-test, 2026-12-28 for the final model) and
+enforced inside `run_backtest` and `retrain_final`, so every path (single series, style, batch, forecast) obeys it. A Not Eligible series, or one with
+no data at the origin, never gets a model (`SeriesRejected`). Eligibility is checked first and is separate from the training-feasibility gate
+(e.g. MS009 passes the gate but is Not Eligible, so it is rejected). The legacy scripts do NOT enforce this; they are not active paths.
+
+**Batch commands** (`--all-eligible`, optional `--only ID,ID` for pilots) train one independent LightGBM per Eligible series, record a failure and
+carry on, and write consolidated files to `outputs/batch/` (or `<output-dir>/batch/`):
+`backtest_predictions.csv`, `evaluation_metrics.csv`, `portfolio_metrics.csv` (back-test) and `future_forecasts.csv` (final), plus
+`series_execution_summary.csv`, one row per series (rejected, no data, blocked, failed, success) filled by both commands. LightGBM is the only
+forecasting model; the seasonal-naive and 52-week-mean columns are evaluation benchmarks only. Series Eligible for the final forecast but not
+back-testable are recorded as `backtest_status = Not Available` with the reason.
 
 **Check that the generator still reproduces the dataset** (writes to a separate folder; does not touch the project CSV):
 ```

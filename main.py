@@ -4,7 +4,9 @@ main.py - the official command line for the project.
     python main.py eligibility [--cutoff 2026-12-28] [--output-dir DIR]
     python main.py backtest --series-id ST01_MS001 [--skip-tests] [--output-dir DIR]
     python main.py backtest --style MS005 [--output-dir DIR]
+    python main.py backtest --all-eligible [--only ID,ID,...] [--output-dir DIR]
     python main.py forecast --series-id ST01_MS001 [--output-dir DIR]
+    python main.py forecast --all-eligible [--only ID,ID,...] [--output-dir DIR]
     python main.py test
 
 Modules: config.py (settings), eligibility.py (criteria), forecasting.py (features + LightGBM),
@@ -31,6 +33,10 @@ def cmd_eligibility(args):
 def cmd_backtest(args):
     import evaluation
     df = load_data(verbose=False)
+    if args.all_eligible:
+        return evaluation.run_batch_backtest(df, args.output_dir, _only(args.only))
+    if args.only:
+        raise SystemExit("--only can only be used together with --all-eligible")
     if args.style:
         return evaluation.style_mode(df, args.style.upper(), args.output_dir)
     if "_" not in args.series_id:               # a bare style ID (MS005) means "all stores of that style"
@@ -42,18 +48,23 @@ def cmd_forecast(args):
     import pandas as pd
     from config import FINAL_ORIGIN
     from evaluation import round_numeric
+    from eligibility import eligibility_decision
     from forecasting import forecast_series
     df = load_data(verbose=False)
+    if args.all_eligible:
+        import evaluation
+        return evaluation.run_batch_forecast(df, args.output_dir, _only(args.only))
+    if args.only:
+        raise SystemExit("--only can only be used together with --all-eligible")
     sid = args.series_id.upper()
     if not (df.series_id == sid).any():
         raise SystemExit(f"Unknown series '{sid}'. Use <store>_<style>, e.g. ST01_MS001.")
     status, _, _ = compute_eligibility(df, FINAL_ORIGIN, verbose=False)
-    row = status[status.series_id == sid].iloc[0]
-    print(f"{sid}: {row.master_style_name} @ {row.store_name} | eligibility at {FINAL_ORIGIN:%Y-%m-%d}: "
-          f"{row.forecastability_status}")
-    if row.forecastability_status != ELIGIBLE:
-        raise SystemExit(f"Not forecast: {row.eligibility_reason}")
-    final, future = forecast_series(df, sid)
+    decision, reason = eligibility_decision(status, sid)
+    print(f"{sid}: eligibility at {FINAL_ORIGIN:%Y-%m-%d}: {decision}")
+    if decision != ELIGIBLE:
+        raise SystemExit(f"Not forecast: {reason}")
+    final, future = forecast_series(df, sid, status=status)
     feas = final["feas"]
     print(f"Final model: status {feas['status']} | {feas['distinct_training_targets']} distinct targets | "
           f"{feas['training_rows_expanded']} training rows")
@@ -91,7 +102,15 @@ def cmd_test(args):
     n_fail = int((tests.result == "FAIL").sum())
     print(f"  {int((tests.result == 'PASS').sum())} passed, {n_fail} failed")
 
-    print("\n3. REGRESSION CHECK against regression_reference/ (byte-for-byte)")
+    print("\n3. ELIGIBILITY ENFORCEMENT AND BATCH TESTS")
+    batch_tests = evaluation.run_batch_tests(df)
+    for r in batch_tests.itertuples():
+        print(f"  [{r.result}] {r.test}" + (f"  ({r.detail})" if r.detail else ""))
+    n_bfail = int((batch_tests.result == "FAIL").sum())
+    print(f"  {int((batch_tests.result == 'PASS').sum())} passed, {n_bfail} failed")
+    n_fail += n_bfail
+
+    print("\n4. REGRESSION CHECK against regression_reference/ (byte-for-byte)")
     results = evaluation.check_regression(df)
     for name, ok in results:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
@@ -117,18 +136,29 @@ def build_parser():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--series-id", help="Store_Style, e.g. ST01_MS001")
     g.add_argument("--style", help="master style ID, e.g. MS005: every store of that style")
+    g.add_argument("--all-eligible", action="store_true",
+                   help="back-test every series that is Eligible at the back-test origin (consolidated files in <output-dir>/batch)")
+    p.add_argument("--only", help="with --all-eligible: comma-separated series IDs to process (pilot runs)")
     p.add_argument("--skip-tests", action="store_true", help="skip the leakage tests (single series only)")
     p.add_argument("--output-dir", type=_path, default=OUTPUT_DIR, help="where to write the results")
     p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("forecast", help="final model + 13-week forecast for ONE series (Jan-Mar 2028)")
-    p.add_argument("--series-id", required=True, help="Store_Style, e.g. ST01_MS001")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--series-id", help="Store_Style, e.g. ST01_MS001")
+    g.add_argument("--all-eligible", action="store_true",
+                   help="forecast every series that is Eligible at the final origin (consolidated files in <output-dir>/batch)")
+    p.add_argument("--only", help="with --all-eligible: comma-separated series IDs to process (pilot runs)")
     p.add_argument("--output-dir", type=_path, default=OUTPUT_DIR, help="where to write the forecast")
     p.set_defaults(func=cmd_forecast)
 
     p = sub.add_parser("test", help="eligibility tests + leakage tests + regression check against regression_reference/")
     p.set_defaults(func=cmd_test)
     return ap
+
+
+def _only(text):
+    return [s for s in text.split(",")] if text else None
 
 
 def _path(text):
