@@ -39,10 +39,10 @@ The model is **LightGBM** (a gradient-boosted decision-tree library). The main a
 ## 3. The workflow in simple language
 
 1. **Create the data** (`generate_synthetic_data.py`). Done once.
-2. **Eligibility** (`main.py`). For every series, check if it is good enough to model: enough history (more than 78 weeks),
+2. **Eligibility** (`eligibility.py`, run with `python main.py eligibility`). For every series, check if it is good enough to model: enough history (more than 78 weeks),
    not too many missing weeks, not a very new product, not mostly zeros. A series must pass **all five** rules to be **Eligible**;
    if any rule fails it is **Not Eligible** and every reason is written down (see "Eligibility rules" below). There is no "Conditional" status any more.
-3. **Back-test** (`backtest_single_series.py`). Test the method on the past, pretending it is September 2025:
+3. **Back-test** (`forecasting.py` + `evaluation.py`, run with `python main.py backtest`). Test the method on the past, pretending it is September 2025:
    - **Training:** only data up to 2025-09-29 (91 weeks).
    - **Gap:** 2025-10-06 to 2026-09-28 (52 weeks). The model is **not allowed to see this**. It simulates the 12-month lead time.
    - **Validation:** forecast 2026-10-05 to 2026-12-28 (13 weeks), then compare with what really happened.
@@ -50,7 +50,7 @@ The model is **LightGBM** (a gradient-boosted decision-tree library). The main a
 4. **Final forecast.** Train on everything up to 2026-12-28 and forecast **January–March 2028**. There are no real values to
    compare with, so this forecast is never scored.
 
-### Eligibility rules (`main.py`, thresholds are configurable at the top of the file)
+### Eligibility rules (`eligibility.py`; every threshold is configurable in `config.py`)
 
 | # | Criterion | Eligible | Not Eligible |
 |---|---|---|---|
@@ -70,17 +70,21 @@ The model is **LightGBM** (a gradient-boosted decision-tree library). The main a
   training weeks after the 12-month lead time is checked later, in the back-test.
 
 **Why "leakage" matters:** if the model sees information that would not exist on the forecast date, the accuracy looks better than it really is.
-The corrected script has 23 automatic tests for this.
+The corrected code has 23 automatic tests for this (`python main.py test`).
 
 ## 4. Files
 
 ### Active (use these)
 | File | Purpose |
 |---|---|
-| `main.py` | **Eligibility and classification.** Reads the CSV, checks 5 rules per series, writes the 4 eligibility CSVs. `--test` runs boundary tests. |
-| `backtest_single_series.py` | **Official forecasting and evaluation script.** Single-origin back-test, baselines, metrics, leakage tests, final Jan–Mar 2028 forecast. Works for one series (`--series-id`) or all stores of one style (`--style`). |
+| `main.py` | **The command line** (`eligibility`, `backtest`, `forecast`, `test`). Also re-exports the eligibility names that the legacy scripts below still import. |
+| `config.py` | **All settings in one place**: paths, eligibility thresholds, back-test origin / validation season / final origin, horizons 53-65, feasibility gate, LightGBM parameters, pilot subclasses. |
+| `eligibility.py` | **Eligibility and classification.** Loads the CSV, checks the 5 rules per series, writes the 4 eligibility CSVs, and holds the 64 boundary tests. |
+| `forecasting.py` | **Features and model.** Holiday calendar, origin-based data preparation, leakage-safe features, feasibility gate, LightGBM training, prediction, seasonal baselines, final model and future forecast. |
+| `evaluation.py` | **Back-test and evaluation.** `run_backtest`, metrics (seasonal WAPE primary), baseline comparison, the 23 leakage tests, single-series and master-style reports, and the regression check against `regression_reference/`. (`run_backtest` is here, not in `forecasting.py`, so the two modules do not import each other.) |
+| `regression_reference/` | The verified eligibility and ST01_MS001 outputs plus the dataset SHA-256. `python main.py test` re-creates them and compares byte for byte. |
 | `generate_synthetic_data.py` | Creates the dataset and its two documents. Verified to reproduce the current CSV exactly. |
-| `csv_to_excel.py` | Converts the CSV to `weekly_sales_forecasting.xlsx`. |
+| `csv_to_excel.py` | Converts the CSV to `weekly_sales_forecasting.xlsx` (only when run; importing it writes nothing). |
 | `data_dictionary.md`, `data_validation_report.md` | Dataset documentation (generated). |
 
 ### Retired (do not use)
@@ -91,11 +95,12 @@ The corrected script has 23 automatic tests for this.
 ### Needs correction (runs, but results are not reliable)
 | File | Problem |
 |---|---|
-| `forecast_2028.py` | Superseded by `backtest_single_series.py`. Imported by `hierarchy_forecast.py`. |
+| `backtest_single_series.py` | **Reference copy of the original single-file script.** Its logic now lives in `forecasting.py` and `evaluation.py` (verified identical). Still runnable; to be archived later. |
+| `forecast_2028.py` | Superseded by the new modules. Imported by `hierarchy_forecast.py`. |
 | `hierarchy_forecast.py` | The only script that forecasts **all levels** (class, subclass, master style, department, division) with the share split and reconciliation. But it fills missing weeks using future values, writes zeros for the latest missing weeks, scores imputed weeks as actuals, uses an unusable `lag_104` feature and has no holiday feature. Needs a rebuild on the corrected workflow. |
 
 ### Not part of the forecasting
-`src/lululemon/__init__.py`, `pyproject.toml`, `.python-version` and `.venv/` come from the `uv init` template and are unused.
+`src/lululemon/__init__.py` and `.venv/` come from the `uv init` template and are unused. `pyproject.toml` now declares the dependencies.
 `backup_v1/` ... `backup_v4_trimmed/` are older dataset copies (v3 equals the current CSV).
 
 ## 5. Inputs and outputs
@@ -104,28 +109,31 @@ The corrected script has 23 automatic tests for this.
 
 | Output | Created by | Status |
 |---|---|---|
-| `outputs/series_eligibility.csv` (all 240 series, every metric and reason) | `main.py` | **Current, trusted** |
-| `outputs/eligible_series.csv` (210), `outputs/not_eligible_series.csv` (30) | `main.py` | **Current, trusted** |
-| `outputs/product_classification.csv` (48 styles) | `main.py` | **Current, trusted** |
-| `outputs/single_series_ST01_MS001/` (back-test, metrics, baselines, leakage tests, holiday comparison, final forecast) | `backtest_single_series.py` | **Current, trusted for this one series** |
+| `outputs/series_eligibility.csv` (all 240 series, every metric and reason) | `python main.py eligibility` | **Current, trusted** |
+| `outputs/eligible_series.csv` (210), `outputs/not_eligible_series.csv` (30) | `python main.py eligibility` | **Current, trusted** |
+| `outputs/product_classification.csv` (48 styles) | `python main.py eligibility` | **Current, trusted** |
+| `outputs/single_series_ST01_MS001/` (back-test, metrics, baselines, leakage tests, holiday comparison, final forecast) | `python main.py backtest --series-id ST01_MS001` | **Current, trusted for this one series** |
 | `outputs/archive/` | older scripts and the previous three-status eligibility results (`eligibility_three_status_previous/`) | **Archived, do not use** (see `outputs/archive/README.md`) |
 
-Running `--series-id` or `--style` creates a new folder under `outputs/` for that series or style.
+Backtest creates `outputs/single_series_<id>/` or `outputs/style_<id>/`; `forecast` creates `outputs/forecast_<id>/`. Use `--output-dir` to write elsewhere.
 
 ## 6. How to run
 
-Install the packages once: `pip install pandas numpy lightgbm xlsxwriter` (the project was run on Python 3.14.5; other versions were not tested).
+Install the packages once: `pip install pandas numpy lightgbm xlsxwriter` (or `uv sync`; they are declared in `pyproject.toml`).
+Tested only on **Python 3.14.5** (pandas 3.0.3, numpy 2.4.6, lightgbm 4.7.0, xlsxwriter 3.2.9); `.python-version` is set to 3.14 to match.
 Run everything from the project folder.
 
 ```
-python main.py                                  # eligibility for all series (cutoff 2026-12-28)
-python main.py --test                           # check the rule boundaries (78 weeks, 5 % missing, ...)
-python backtest_single_series.py                # back-test + final forecast for ST01_MS001, with 23 tests
-python backtest_single_series.py --series-id ST02_MS005   # one store x style
-python backtest_single_series.py --style MS005            # all 5 stores of one master style, with pooled WAPE
-python backtest_single_series.py --skip-tests             # faster, skips the leakage tests
-python csv_to_excel.py                          # refresh the Excel copy (close the file in Excel first)
+python main.py eligibility                          # eligibility for all series (cutoff 2026-12-28)
+python main.py eligibility --cutoff 2026-09-28      # same, for an earlier cutoff
+python main.py backtest --series-id ST01_MS001      # back-test + final forecast + 23 leakage tests for one series
+python main.py backtest --series-id ST01_MS001 --skip-tests   # faster
+python main.py backtest --style MS005               # all 5 stores of one master style, with pooled WAPE
+python main.py forecast --series-id ST01_MS001      # final model + Jan-Mar 2028 forecast for one Eligible series
+python main.py test                                 # 64 eligibility checks + 23 leakage tests + regression check
+python csv_to_excel.py                              # refresh the Excel copy (close the file in Excel first)
 ```
+`backtest` and `forecast` run ONE series (or one style) at a time; nothing trains all eligible series automatically.
 
 **Check that the generator still reproduces the dataset** (writes to a separate folder; does not touch the project CSV):
 ```
@@ -144,7 +152,7 @@ Look at a result: open `outputs/single_series_ST01_MS001/final_forecast_2028Q1.c
 - The dataset (reproduced byte for byte from the generator) and its documents.
 - The eligibility rules and results (boundary-tested, 64 checks): 210 Eligible and 30 Not Eligible at 2026-12-28. The 30 are 6 master styles x 5 stores
   (too little history, new or recently established products, or too many missing weeks).
-- The method in `backtest_single_series.py`: single origin, 12-month lead time, no future information (23 tests pass).
+- The method in `forecasting.py` / `evaluation.py` (identical to the verified `backtest_single_series.py`): single origin, 12-month lead time, no future information (23 tests pass).
 
 **Not trusted**
 - Everything in `outputs/archive/`.

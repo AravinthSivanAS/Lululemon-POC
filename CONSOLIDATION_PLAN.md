@@ -98,3 +98,10 @@ Steps 1 to 3 change only the organisation. Step 4 is real modelling work and nee
 4. Which subclasses get own master-style models (placeholder today: SC01, SC05)?
 5. One agreed set of LightGBM parameters (today there are two).
 6. Git: commit now (step 0), and whether to ignore `outputs/` and the `backup_*` folders.
+
+
+## Progress note (Steps 0-3 done, not yet committed)
+- Created `config.py`, `eligibility.py`, `forecasting.py`, `evaluation.py`; `main.py` is now the CLI (`eligibility`, `backtest`, `forecast`, `test`).
+- Deviation from the table above: `run_backtest` lives in `evaluation.py` (not `forecasting.py`) to avoid a circular import.
+- `main.py` still re-exports `ELIGIBLE`, `NOT_ELIGIBLE`, `OUTPUT_DIR`, `compute_eligibility`, `load_data` for the legacy scripts; nothing is archived yet.
+- Remaining: hierarchy.py (later approved stage), archive legacy scripts in dependency order, remove the shim.
