@@ -7,6 +7,7 @@ main.py - the official command line for the project.
     python main.py backtest --all-eligible [--only ID,ID,...] [--output-dir DIR]
     python main.py forecast --series-id ST01_MS001 [--output-dir DIR]
     python main.py forecast --all-eligible [--only ID,ID,...] [--output-dir DIR]
+    python main.py hierarchy --level all|class|subclass|department|division [--only IDs] [--output-dir DIR]
     python main.py test
 
 Modules: config.py (settings), eligibility.py (criteria), forecasting.py (features + LightGBM),
@@ -81,6 +82,16 @@ def cmd_forecast(args):
     print(f"Saved in {out_dir}")
 
 
+def cmd_hierarchy(args):
+    import hierarchy
+    df = load_data(verbose=False)
+    levels = [l.strip() for l in args.level.split(",")]
+    bad = [l for l in levels if l not in hierarchy.ALL_LEVELS + ["all"]]
+    if bad:
+        raise SystemExit(f"Unknown level {bad}. Use all, class, subclass, department or division.")
+    return hierarchy.run_hierarchy(df, levels, args.output_dir, _only(args.only))
+
+
 def cmd_test(args):
     import pandas as pd
     import evaluation
@@ -117,6 +128,15 @@ def cmd_test(args):
     n_diff = sum(not ok for _, ok in results)
     print(f"  {len(results) - n_diff} identical, {n_diff} different")
 
+    print("\n5. HIERARCHY TESTS (aggregation, completeness, leakage, enforcement, roll-ups)")
+    import hierarchy
+    htests = hierarchy.run_hierarchy_tests(df)
+    for r in htests.itertuples():
+        print(f"  [{r.result}] {r.test}" + (f"  ({r.detail})" if r.detail else ""))
+    n_hfail = int((htests.result == "FAIL").sum())
+    print(f"  {int((htests.result == 'PASS').sum())} passed, {n_hfail} failed")
+    n_fail += n_hfail
+
     if n_fail or n_diff:
         raise SystemExit("TESTS FAILED")
     print("\nAll tests passed.")
@@ -151,6 +171,12 @@ def build_parser():
     p.add_argument("--only", help="with --all-eligible: comma-separated series IDs to process (pilot runs)")
     p.add_argument("--output-dir", type=_path, default=OUTPUT_DIR, help="where to write the forecast")
     p.set_defaults(func=cmd_forecast)
+
+    p = sub.add_parser("hierarchy", help="class/subclass LightGBM models + department/division roll-ups (outputs/hierarchy/)")
+    p.add_argument("--level", default="all", help="all | class | subclass | department | division (comma-separated allowed)")
+    p.add_argument("--only", help="comma-separated series IDs to model (pilot runs), e.g. ST01_CL01,ST01_SC01")
+    p.add_argument("--output-dir", type=_path, default=OUTPUT_DIR, help="results go to <output-dir>/hierarchy/")
+    p.set_defaults(func=cmd_hierarchy)
 
     p = sub.add_parser("test", help="eligibility tests + leakage tests + regression check against regression_reference/")
     p.set_defaults(func=cmd_test)
