@@ -1,0 +1,12 @@
+feature,calculation,available_at_origin
+horizon,weeks between the feature origin and the target week (53..65),known by design
+roll_mean_4,mean of observed sales in the 4 weeks ending at the origin / level scale,origin or earlier
+roll_mean_13,mean of observed sales in the 13 weeks ending at the origin / level scale,origin or earlier
+roll_mean_52,mean of observed sales in the 52 weeks ending at the origin / level scale,origin or earlier
+roll_std_13,std of observed sales in the 13 weeks ending at the origin / level scale,origin or earlier
+week_of_year,ISO week number of the TARGET week,"calendar, known in advance"
+month,month of the TARGET week,"calendar, known in advance"
+quarter,quarter of the TARGET week,"calendar, known in advance"
+product_age_weeks,(target week - launch_date) in weeks,launch date is a known product attribute
+holiday_flag,"1 if the TARGET week contains one of the 11 holidays, else 0","holiday dates follow fixed calendar rules, known years ahead"
+holiday_code,"which holiday (1..11, 0 = none) falls in the TARGET week","holiday dates follow fixed calendar rules, known years ahead"

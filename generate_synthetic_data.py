@@ -153,6 +153,10 @@ STORES = [
 LATE_STORE_INTRO: list = []
 RESTRICTED_SALE: list = []
 
+# Internal style-level demand parameter (1 = continuity style, 0 = seasonal/fashion/limited). It drives the demand
+# model and the validation sanity checks only; it is NOT exported as a column.
+STYLE_CORE = {f"MS{i + 1:03d}": st["core"] for i, st in enumerate(STYLES)}
+
 # 39 complete-history styles = every style not listed in HIST_WEEKS (all established core products).
 COMPLETE_STYLES = [m1 for m1 in range(1, 49) if m1 not in HIST_WEEKS]
 assert len(COMPLETE_STYLES) == 39 and sorted(HIST_WEEKS.values()) == [9, 13, 26, 52, 78, 104, 104, 130, 130]
@@ -649,7 +653,6 @@ def generate(seed: int = SEED, return_truth: bool = False):
         "subclass_id": A(sc_id)[sc_of[mi]], "subclass_name": A([c for c, _ in SUBCLASSES])[sc_of[mi]],
         "master_style_id": A(ms_id)[mi], "master_style_name": A([s["name"] for s in STYLES])[mi],
         "launch_date": dstr(launch[mi]),
-        "core_product_flag": core[mi],
         "product_age_weeks": nz(age_w[wi, mi], age_w[wi, mi] >= 0),
         "lifecycle_status": st_arr[wi, mi],
         "eligibility_start_date": dstr(es[si, mi]),
@@ -712,7 +715,6 @@ COLUMNS = [
     ("master_style_id", "string", "B. Product hierarchy", "Unique master-style identifier.", "MS001-MS048."),
     ("master_style_name", "string", "B. Product hierarchy", "Illustrative master-style name (synthetic).", "48 names, 3 per subclass."),
     ("launch_date", "date", "C. Product attributes & lifecycle", "Original (global) product launch Monday. Constant per style. Equals the first record date for new launches; earlier for established products with limited data.", "2019-2026."),
-    ("core_product_flag", "int", "C. Product attributes & lifecycle", "1 = core (continuity) product, 0 = non-core (seasonal/fashion/limited).", "0/1. Constant per style."),
     ("product_age_weeks", "int, nullable", "C. Product attributes & lifecycle", "Whole weeks between launch_date and week_start_date (age as of that week, not today).", ">= 0."),
     ("lifecycle_status", "string", "C. Product attributes & lifecycle", "Product-level lifecycle stage in that week (same for all stores).", "Active (age < 26 wks); Mature; Declining (styles in sustained decline). Pre-launch and Discontinued are defined but do not occur: series only contain weeks inside the selling window."),
     ("eligibility_start_date", "date", "C. Product attributes & lifecycle", "First date the style may be sold in this store: max(launch_date, store opening). Never later than the series' first record.", "Constant per Store x Style."),
@@ -878,14 +880,14 @@ def run_checks(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
         bad_store |= df["store_id"].map(df.groupby("store_id")[c].nunique()).gt(1)
     rules.append(("Store attributes vary within store_id", bad_store))
     bad_prod = pd.Series(False, index=df.index)
-    for c in ["launch_date", "core_product_flag"]:
+    for c in ["launch_date"]:
         bad_prod |= df["master_style_id"].map(df.groupby("master_style_id")[c].nunique()).gt(1)
-    rules.append(("Product attributes (launch/core) vary within style", bad_prod))
+    rules.append(("Product attributes (launch_date) vary within style", bad_prod))
     cm = df["master_style_id"].isin(COMPLETE_IDS)
     cnt = df.groupby("series_id")["units_sold"].transform("count")
     rules.append(("Complete-history style series without 156 valid sales weeks", cm & cnt.ne(N_WEEKS)))
-    rules.append(("Complete-history style not core / launched before history / store open before history",
-                  cm & (df["core_product_flag"].ne(1) | (df["launch_date"] >= START) | (df["store_open_date"] >= START))))
+    rules.append(("Complete-history style not launched / store not open before history window",
+                  cm & ((df["launch_date"] >= START) | (df["store_open_date"] >= START))))
     lag_like = [c for c in df.columns if re.search(r"(^|_)(lag|rolling|roll)(_|\d|$)", c.lower())]
     rules.append(("Lag / rolling feature columns present", pd.Series(bool(lag_like), index=df.index)))
     tab = pd.DataFrame({"Rule": [r[0] for r in rules], "Violating rows": [int(r[1].sum()) for r in rules]})
@@ -920,7 +922,7 @@ def series_metrics(df: pd.DataFrame) -> pd.DataFrame:
             tr = a / b if b > 0 else np.nan
         n = len(g)
         rows.append(dict(series_id=sid, store_id=g["store_id"].iat[0], master_style_id=g["master_style_id"].iat[0],
-                         core=g["core_product_flag"].iat[0], weeks=n, obs_n=int(obs.sum()), miss_n=int(miss.sum()),
+                         core=STYLE_CORE[g["master_style_id"].iat[0]], weeks=n, obs_n=int(obs.sum()), miss_n=int(miss.sum()),
                          miss_rate=miss.sum() / n, max_miss_run=mx,
                          zero_n=int((obs & (u == 0) & ~so).sum()), zero_rate=(obs & (u == 0) & ~so).sum() / max(obs.sum(), 1),
                          so_n=int(so.sum()), so_rate=so.sum() / n, mean_units=mean, cv=cv, seas_ratio=seas,
@@ -1028,7 +1030,7 @@ def build_report(df, sha, repro_ok, out_dir: Path, truth: pd.Series):
                 & obs["holiday_flag"].eq(0) & obs["event_flag"].eq(0)].copy()
     clean["u"] = clean["units_sold"].astype(float)
     sn = clean[clean["subclass_name"].isin(["Women's Shorts", "Men's Shorts", "Women's Tank Tops", "Women's Jackets",
-                                           "Men's Jackets", "Leggings", "Men's Socks", "Women's Bags"]) & clean["core_product_flag"].eq(1)]
+                                           "Men's Jackets", "Leggings", "Men's Socks", "Women's Bags"]) & clean["master_style_id"].map(STYLE_CORE).eq(1)]
     pv = sn.pivot_table(index="subclass_name", columns="season", values="u", aggfunc="mean")[["Winter", "Spring", "Summer", "Fall"]]
     pv["Summer / Winter"] = pv["Summer"] / pv["Winter"]
     pv = pv.reset_index()
@@ -1074,7 +1076,6 @@ def build_report(df, sha, repro_ok, out_dir: Path, truth: pd.Series):
     add("Stockout periods (>= 5% of weeks)", m.so_rate >= .05, ("so_rate", False))
     add("Strong seasonality (peak/trough monthly mean >= 2.0)", m.seas_ratio >= 2.0, ("seas_ratio", False))
     add("Increasing / decreasing trend (last 52 wks vs prior 52 wks >= 1.2 or <= 0.8)", (m.trend_ratio >= 1.2) | (m.trend_ratio <= .8), ("trend_ratio", False))
-    add("Non-core products", m.core == 0, ("weeks", False))
 
     L = []
     ap = L.append
@@ -1089,7 +1090,7 @@ def build_report(df, sha, repro_ok, out_dir: Path, truth: pd.Series):
     ap(f"* Reproducibility: two independent generations in the same run were identical: **{repro_ok}**. SHA-256 of the CSV: `{sha}`.\n")
     ap("## 2. Dataset structure\n")
     struct = pd.DataFrame([
-        ("Total rows (expected 33,650)", len(df)), ("Total columns (expected 54)", df.shape[1]),
+        ("Total rows (expected 33,650)", len(df)), ("Total columns (expected 53)", df.shape[1]),
         ("Master styles (expected 48)", df.master_style_id.nunique()), ("Stores (expected 5)", df.store_id.nunique()),
         ("Store x Master Style series (expected 240)", n_series),
         ("Complete three-year series (expected 195)", len(complete_series)),
@@ -1097,7 +1098,7 @@ def build_report(df, sha, repro_ok, out_dir: Path, truth: pd.Series):
         ("Divisions / departments / classes / subclasses", f"{df.division_id.nunique()} / {df.department_id.nunique()} / {df.class_id.nunique()} / {df.subclass_id.nunique()}"),
         ("Date range", f"{df.week_start_date.min():%Y-%m-%d} to {df.week_start_date.max():%Y-%m-%d}"),
         ("Distinct week_start_date values", df.week_start_date.nunique()),
-        ("Core / non-core master styles", f"{int(ms.core_product_flag.sum())} / {int((ms.core_product_flag == 0).sum())}")],
+        ("Complete-history / limited-history master styles", f"{len(COMPLETE_IDS)} / {df.master_style_id.nunique() - len(COMPLETE_IDS)}")],
         columns=["Metric", "Value"])
     ap(md_table(struct) + "\n")
     ap("### Row status\n")
@@ -1143,7 +1144,7 @@ def build_report(df, sha, repro_ok, out_dir: Path, truth: pd.Series):
     ap(md_table(by_dep) + "\n")
     ap(md_table(by_store) + "\n")
     ap("## 8. Demand-pattern sanity checks\n")
-    ap("Mean weekly units by season for core styles (non-promo, non-markdown, non-stockout, non-holiday, non-event weeks):\n")
+    ap("Mean weekly units by season for complete-history styles (non-promo, non-markdown, non-stockout, non-holiday, non-event weeks):\n")
     ap(md_table(pv) + "\n")
     ap("Promotion / markdown effect (units relative to the series' own non-promo baseline; series with baseline > 2 units):\n")
     ap(md_table(lift) + "\n")
@@ -1215,17 +1216,18 @@ def write_dictionary(out_dir: Path):
           f"* **Seed**: {SEED} (numpy `SeedSequence`, six independent streams: structure, promotions, demand, plan, inventory, missing data). Re-running reproduces the file byte-for-byte.",
           f"* **Calendar**: every series ends on the common date **2026-12-28** (a Monday). A series with N weeks starts on `2026-12-28 - (N - 1) weeks`; the longest (156 weeks) starts on {START:%Y-%m-%d}. Holidays flag the Mon-Sun week containing the date (the final week contains New Year's Day 2027).",
           "* **Hierarchy**: 2 divisions > 4 departments > 8 classes > 16 subclasses > 48 master styles (3 per subclass); IDs, names and store IDs/names are unchanged from the previous version. Every subclass keeps at least two complete-history styles.",
-          "* **Complete-history styles (39)**: core products launched before the history window, sold in all five stores for all 156 weeks, with **no missing sales** (195 series). They carry seasonality, trends, promotions, markdowns and 12 lean-inventory 'stockout-prone' series; genuine zeros occur only for a few low-volume seasonal styles.",
-          "* **Limited-history styles (9)**: 130 weeks (styles 9, 30), 104 weeks (27 established since 2022; 18 new launch), 78 weeks (39 established since 2023), 52 weeks (45), 26 weeks (6), 13 weeks (42), 9 weeks (21). Established products (9, 30, 27, 39) have `launch_date` before their first record, so limited data does not imply a new product; new launches have `launch_date` = first record date. All limited-history styles are non-core.",
+          "* **Complete-history styles (39)**: established products launched before the history window, sold in all five stores for all 156 weeks, with **no missing sales** (195 series). They carry seasonality, trends, promotions, markdowns and 12 lean-inventory 'stockout-prone' series; genuine zeros occur only for a few low-volume seasonal styles.",
+          "* **Limited-history styles (9)**: 130 weeks (styles 9, 30), 104 weeks (27 established since 2022; 18 new launch), 78 weeks (39 established since 2023), 52 weeks (45), 26 weeks (6), 13 weeks (42), 9 weeks (21). Established products (9, 30, 27, 39) have `launch_date` before their first record, so limited data does not imply a new product; new launches have `launch_date` = first record date.",
           "* **Eligibility**: `eligibility_start_date` = max(launch date, store opening) and is never later than the first record. `eligibility_end_date` is NULL for every series (no product is discontinued, since all series end on the common date).",
           "* **Stores**: New York Flagship, Los Angeles Westside, Chicago Downtown, Miami Beachside, Seattle Lakefront. All five opened before the history window, so Seattle's `store_open_date` is 2022-03-07 (changed from 2025-01-06 in the previous version) and the Seattle grand-opening event was removed.",
           "* **Demand model** (units per week, per series): `Poisson( base x store factor x store-by-subclass affinity x store-by-style affinity x seasonality x general annual index x holiday x lifecycle x trend x promo/markdown lift x event multiplier x noise )`. Noise is log-normal AR(1) (rho 0.35) with style-specific volatility; 'variable' styles also have occasional 1.8x spikes. The model runs on the full 156-week grid and rows outside a series' history window are simply not emitted.",
-          "* **Seasonality**: summer, winter, gift/Q4 and flat profiles, damped/boosted by store climate; style phase and amplitude jittered. Some styles grow (+15% to +35%/yr) or decline (-25% to -35%/yr from a start date); new products ramp up after launch; non-core products fade with age.",
+          "* **Seasonality**: summer, winter, gift/Q4 and flat profiles, damped/boosted by store climate; style phase and amplitude jittered. Some styles grow (+15% to +35%/yr) or decline (-25% to -35%/yr from a start date); new products ramp up after launch; some styles fade with age.",
           "* **Promotions**: generated per subclass-week (boosted around holiday weeks), 1-2 weeks long, ~92% store participation, price elasticity 1.25. ~8% of promotions are unknown to the plan.",
-          "* **Markdowns**: seasonal clearance (25%/35% non-core, 15%/20% core, applied in about half of core style-years) and spot markdowns (frequent on non-core/declining styles, rare on core).",
+          "* **Markdowns**: seasonal clearance (15%-35%) and spot markdowns (frequent on slower-moving or declining styles, rare on others).",
           "* **Plan**: `planned_sales_*` uses planner-visible information only (style/store profile, seasonality, holidays, lifecycle, planned promotions/markdowns, 13-week-lagged trend) plus a persistent series bias (sd 10%) and weekly noise (sd 8%). It uses its own random stream and excludes events and realised noise.",
           "* **Inventory**: order-up-to replenishment from the plan with noisy order quantities (sd 15%), pack-size rounding, 4% delayed receipts and minimum presentation stock for slow sellers. Observed weeks satisfy closing = opening + received - units and opening = previous closing. 15 'stockout-prone' series (12 complete-history, 3 limited-history) run lean (1.1 weeks cover) with 1-2 supply disruptions of 3-6 weeks. Sales = min(demand, opening + received); stockout days = 7 - floor(7 x available / demand).",
           "* **Missing sales**: only styles 9, 39 (all stores) and 30 (New York, Los Angeles, Chicago) carry missing weeks: random single weeks plus consecutive gaps (9: one 3-6 week gap per store; 39: one 3-5 week gap per store; 30: random only). Every missing week is unrecoverable: units, revenue and all six inventory / stockout fields are NULL. Missing weeks are always given a positive, noisy receipt, so neither adjacent-week balances nor the inventory identity can recover the units. The latent true units are never written to the file.",
+          "* **Removed column**: `core_product_flag` is not part of this version of the dataset (53 columns); product classification will be defined separately. The generator keeps an internal style-level parameter for demand modelling only; it is not exported.",
           "* **Not included on purpose**: lag features, rolling statistics, contribution percentages, demand correction, eligibility thresholds, imputation, and any model.\n"]
     (out_dir / "data_dictionary.md").write_text("\n".join(L), encoding="utf-8")
 

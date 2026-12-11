@@ -1,0 +1,4 @@
+model,scope,seasonal_WAPE_%,weekly_WAPE_%,seasonal_WAPE_vs_seasonal_naive_pp,best_on_seasonal_WAPE
+lightgbm,FULL_SEASON,14.856,18.474,6.938,False
+baseline_seasonal_naive_104,FULL_SEASON,7.918,14.744,0.0,True
+baseline_mean_52,FULL_SEASON,24.949,25.789,17.031,False

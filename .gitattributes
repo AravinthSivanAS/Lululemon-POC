@@ -1,4 +1,5 @@
 * text=auto eol=lf
-*.csv text eol=lf
+# CSV files are stored byte-for-byte (no line-ending conversion) so the dataset SHA-256 survives clone/checkout
+*.csv -text
 *.png binary
 *.pdf binary

@@ -1,0 +1,4 @@
+model,scope,weeks_evaluated,weeks_in_season,coverage_%,missing_weeks,seasonal_WAPE_%,weekly_WAPE_%,MAPE_%,MAE,RMSE,bias_%,actual_season_total,forecast_season_total,mape_zero_actual_weeks,seasonal_WAPE_vs_seasonal_naive_pp,best_on_seasonal_WAPE
+lightgbm,FULL_SEASON,13,13,100.0,0,14.856,18.4739,14.9837,20.8187,33.468,-14.856,1465.0,1247.3591,0,6.9379,False
+baseline_seasonal_naive_104,FULL_SEASON,13,13,100.0,0,7.9181,14.744,14.1521,16.6154,21.644,-7.9181,1465.0,1349.0,0,0.0,True
+baseline_mean_52,FULL_SEASON,13,13,100.0,0,24.9488,25.7889,21.2082,29.0621,43.0482,-24.9488,1465.0,1099.5,0,17.0307,False

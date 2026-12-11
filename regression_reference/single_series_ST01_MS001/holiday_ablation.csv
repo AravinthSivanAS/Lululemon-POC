@@ -1,0 +1,5 @@
+model,seasonal_WAPE_%,weekly_WAPE_%,MAPE_%,MAE,RMSE,bias_%
+lightgbm_with_holiday_features,14.856,18.474,14.984,20.819,33.468,-14.856
+lightgbm_without_holiday_features,17.865,21.298,17.18,24.002,38.373,-17.865
+baseline_seasonal_naive_104,7.918,14.744,14.152,16.615,21.644,-7.918
+baseline_mean_52,24.949,25.789,21.208,29.062,43.048,-24.949

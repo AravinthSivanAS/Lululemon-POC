@@ -42,8 +42,14 @@ desktop.ini
 
 # --- Claude Code local settings ---
 .claude/settings.local.json
-# Backup folder
-backup_v1/
+# Backup folders and generated outputs (verified results are kept in regression_reference/)
+backup_*/
+outputs/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Temporary Excel files
 ~$*.xlsx

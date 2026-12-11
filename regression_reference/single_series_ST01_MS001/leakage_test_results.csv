@@ -1,0 +1,24 @@
+test,result,detail
+No training label after the forecast cutoff,PASS,latest training label week 2025-09-29 <= origin 2025-09-29
+Training and validation target dates do not overlap,PASS,0 overlapping weeks; first validation week 2026-10-05 vs last training label 2025-09-29
+Every training row's features end at least 53 weeks before its label,PASS,min horizon 53
+Lead-time gap weeks (2025-10-06..2026-09-28) never appear as training labels or feature cutoffs,PASS,
+Changing ALL post-origin actuals/inventory/promo/plan data leaves training features unchanged,PASS,
+... leaves the trained model unchanged (feature gains identical),PASS,
+... leaves validation predictions unchanged (exact),PASS,
+... leaves baseline forecasts unchanged,PASS,
+... but validation ACTUALS do change (test really corrupted them),PASS,
+Sampled training rows recompute identically when everything after their own feature cutoff is destroyed,PASS,30 random rows
+"Missing weeks at the origin stay NaN (no interpolation, no zero-fill) and are labelled 'missing'",PASS,3 injected missing weeks
+Missing-data treatment does not depend on post-origin observations,PASS,
+Features built around missing weeks are identical regardless of post-origin data,PASS,
+Validation actuals remain unimputed (a missing validation week stays NaN),PASS,
+Incomplete validation season is reported as PARTIAL_SEASON with 12/13 coverage,PASS,coverage 92.3%
+"Rule-based holiday calendar equals the CSV holiday_name for all 33 holiday weeks (2024-2026), no extras",PASS,33 weeks calendar vs 33 in CSV
+2028 target weeks carry Valentine's Day (2028-02-14) and Presidents' Day (2028-02-21),PASS,"{Timestamp('2028-02-14 00:00:00'): ""Valentine's Day"", Timestamp('2028-02-21 00:00:00'): ""Presidents' Day""}"
+Exactly 13 validation forecasts,PASS,
+Validation weeks are 2026-10-05 .. 2026-12-28,PASS,
+"Metrics match hand calculation (WAPE, seasonal WAPE, MAPE excl. zero, MAE, RMSE, bias)",PASS,"{'weekly_WAPE_%': np.float64(26.667), 'seasonal_WAPE_%': np.float64(6.667), 'MAPE_%': np.float64(22.5), 'MAE': np.float64(2.667), 'RMSE': 3.162, 'bias_%': np.float64(-6.667)}"
+Zero actual denominator gives NaN (no division error),PASS,
+"Exactly 13 future forecasts, 2028-01-03 .. 2028-03-27",PASS,
+No final training label after the final origin,PASS,
